@@ -5,13 +5,13 @@ type and the controls of a native window, in the dark and in the light.
 
 ![Two windows side by side, one dark and one light, each with a sidebar, a capsule switch, a settings box and a row of buttons](pictures/gallery.webp)
 
-[Stocrates](https://github.com/secondshift-labs/stocrates) is drawn with it.
+[Stocrates](https://github.com/deepdesert/stocrates) is drawn with it.
 
 ## Use it
 
 ```toml
 iced = "0.14"
-icing = { git = "https://github.com/secondshift-labs/crates", tag = "icing-v0.1.0" }
+icing = { git = "https://github.com/deepdesert/crates", tag = "icing-v0.1.0" }
 ```
 
 ```rust

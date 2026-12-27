@@ -1,6 +1,6 @@
 # crates
 
-Rust crates that the apps of Second Shift Labs share.
+Rust crates that the [deepdesert](https://github.com/deepdesert) apps share.
 
 | Crate | What it is |
 | ----- | ---------- |
@@ -9,7 +9,7 @@ Rust crates that the apps of Second Shift Labs share.
 They are not on crates.io. An app takes one by its tag:
 
 ```toml
-icing = { git = "https://github.com/secondshift-labs/crates", tag = "icing-v0.1.0" }
+icing = { git = "https://github.com/deepdesert/crates", tag = "icing-v0.1.0" }
 ```
 
 ## License

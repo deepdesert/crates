@@ -6,7 +6,7 @@ resolver = "3"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-repository = "https://github.com/secondshift-labs/crates"
+repository = "https://github.com/deepdesert/crates"
 
 # Line numbers are enough for a crash report, and the build folder stays small.
 [profile.dev]
