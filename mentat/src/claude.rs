@@ -8,7 +8,7 @@
 
 use super::chat::{Said, Setup, Step, Tools};
 use super::usage::{Limit, Usage};
-use super::{Login, Look, PATIENCE, Tool, USAGE_PATIENCE, capital};
+use super::{Login, Look, Model, PATIENCE, Tool, USAGE_PATIENCE, capital};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -93,6 +93,9 @@ impl Talk {
         }
         if let Some(model) = &setup.model {
             words.extend(["--model", model]);
+        }
+        if let Some(effort) = &setup.effort {
+            words.extend(["--effort", effort]);
         }
         let form = setup.form.as_ref().map(Value::to_string);
         if let Some(form) = &form {
@@ -228,6 +231,72 @@ impl Talk {
             _ => Vec::new(),
         }
     }
+}
+
+/// The models of the login. The program says them when it is greeted.
+pub(super) async fn models(tool: &Tool) -> Option<Vec<Model>> {
+    let asked = async {
+        tool.prepare().ok()?;
+        let words = [
+            "-p",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+        ];
+        let mut child = tool.command(&words).stdin(Stdio::piped()).spawn().ok()?;
+        let (mut words, out) = (child.stdin.take()?, child.stdout.take()?);
+        let greeting = json!({"type": "control_request", "request_id": "greet",
+            "request": {"subtype": "initialize"}});
+        words
+            .write_all(format!("{greeting}\n").as_bytes())
+            .await
+            .ok()?;
+        words.flush().await.ok()?;
+        let mut lines = BufReader::new(out).lines();
+        while let Some(line) = lines.next_line().await.ok()? {
+            let heard: Value = serde_json::from_str(&line).unwrap_or_default();
+            if heard["type"] == "control_response" {
+                return Some(models_in(&heard["response"]["response"]["models"]));
+            }
+        }
+        None
+    };
+    let models = tokio::time::timeout(PATIENCE, asked).await.ok()??;
+    (!models.is_empty()).then_some(models)
+}
+
+/// The models in what the program says. It lists the usual one twice: by its
+/// own name, and first of all as the default.
+fn models_in(said: &Value) -> Vec<Model> {
+    const DEFAULT: &str = "default";
+    let list = said.as_array().map_or(&[][..], Vec::as_slice);
+    let text = |of: &Value, name: &str| of[name].as_str().unwrap_or_default().to_string();
+    let default = list.iter().find(|m| m["value"] == DEFAULT);
+    let usual = default.map(|m| text(m, "resolvedModel"));
+    list.iter()
+        .filter(|m| m["value"].is_string() && m["value"] != DEFAULT)
+        .map(|m| Model {
+            id: text(m, "value"),
+            name: text(m, "displayName"),
+            about: text(m, "description"),
+            efforts: m["supportedEffortLevels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|effort| effort.as_str().map(str::to_string))
+                .collect(),
+            usual: usual.as_ref().is_some_and(|id| *id == m["resolvedModel"]),
+            earlier: m["overflow"] == true,
+        })
+        .collect()
 }
 
 /// What a tool answered: a text, or a list of them.
@@ -455,6 +524,55 @@ mod tests {
         // Another server's tools are not the app's, and an app can have none.
         assert_eq!(web("mcp__other__history", json!({})), None);
         assert_eq!(step(None, "mcp__stocks__history", &json!({})), None);
+    }
+
+    #[test]
+    fn the_models_are_read_with_their_efforts() {
+        let said = json!([
+            {"value": "default", "resolvedModel": "m-2", "displayName": "Default"},
+            {"value": "big", "resolvedModel": "m-2", "displayName": "Big 2",
+             "description": "For hard work", "supportedEffortLevels": ["low", "high"]},
+            {"value": "small", "resolvedModel": "s-1", "displayName": "Small 1"},
+            {"value": "m-1", "resolvedModel": "m-1", "displayName": "Big 1", "overflow": true},
+            {"displayName": "without a value"}
+        ]);
+        let models = models_in(&said);
+        let brief: Vec<_> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.efforts.len(), m.usual, m.earlier))
+            .collect();
+        assert_eq!(
+            brief,
+            [
+                ("big", 2, true, false),
+                ("small", 0, false, false),
+                ("m-1", 0, false, true)
+            ]
+        );
+        assert_eq!(models[0].about, "For hard work");
+        assert!(models_in(&Value::Null).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_program_is_greeted_for_its_models_and_not_asked_anything() {
+        use super::super::tests::made_up;
+        use crate::{App, Provider};
+        let root = tempfile::tempdir().unwrap();
+        let app = App::new("made-up", "Made Up", "1.0.0", root.path().join("app"));
+        let script = r#"read -r line; printf '%s\n' "$line" > "$(dirname "$0")/heard"
+echo '{"type":"system"}'
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"greet","response":{"models":[{"value":"big","displayName":"Big 2"}]}}}'
+cat > /dev/null"#;
+        let file = made_up(root.path(), Provider::Claude, script);
+        let claude = Tool::new(Provider::Claude, file, &app, None);
+        assert_eq!(claude.models().await.unwrap()[0].name, "Big 2");
+        let heard = std::fs::read_to_string(root.path().join("heard")).unwrap();
+        assert!(heard.contains("initialize") && !heard.contains(r#""type":"user""#));
+        // One that ends without a word has none.
+        let file = made_up(root.path(), Provider::Claude, "exit 0");
+        let gone = Tool::new(Provider::Claude, file, &app, None);
+        assert_eq!(gone.models().await, None);
     }
 
     #[test]

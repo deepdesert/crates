@@ -50,10 +50,12 @@ mod app;
 pub mod chat;
 mod claude;
 mod codex;
+mod models;
 pub mod sign_in;
 pub mod usage;
 
 pub use app::App;
+pub use models::Model;
 
 use app::private_folder;
 use serde::{Deserialize, Serialize};
@@ -388,6 +390,17 @@ impl Tool {
             Provider::Claude => claude::look(self).await,
             Provider::Codex => codex::look(self).await,
             Provider::Antigravity => antigravity::look(self).await,
+        }
+    }
+
+    /// The models that the login can use, in the program's order. The program
+    /// lists them without asking one, so it costs nothing. `None` when it does
+    /// not answer.
+    pub async fn models(&self) -> Option<Vec<Model>> {
+        match self.provider {
+            Provider::Claude => claude::models(self).await,
+            Provider::Codex => codex::models(self).await,
+            Provider::Antigravity => None,
         }
     }
 

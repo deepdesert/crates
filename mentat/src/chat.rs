@@ -69,8 +69,12 @@ pub struct Setup {
     pub person: String,
     /// The app's own tools. Without them the program has the web only.
     pub tools: Option<Tools>,
-    /// The model, by the program's name for it. Without it, the plan's own.
+    /// The model, by the program's name for it: the `id` of a
+    /// [`Model`](crate::Model). Without it, the plan's own.
     pub model: Option<String>,
+    /// How hard the model is to think, by one of its `efforts`. Without it, as
+    /// the program sees fit.
+    pub effort: Option<String>,
     /// What was said before, oldest first.
     pub earlier: Vec<Line>,
     /// The form an answer has to have, as a JSON Schema. Without it, it is
@@ -85,6 +89,7 @@ impl Default for Setup {
             person: "user".to_string(),
             tools: None,
             model: None,
+            effort: None,
             earlier: Vec::new(),
             form: None,
         }
@@ -614,6 +619,31 @@ done"##;
         // It is told which app it is that asks.
         let first = told.lines().next().unwrap();
         assert!(first.contains(r#""name":"made-up""#), "{first}");
+    }
+
+    #[tokio::test]
+    async fn the_model_and_the_effort_are_named_to_the_program() {
+        let chosen = || Setup {
+            model: Some("a-model".to_string()),
+            effort: Some("high".to_string()),
+            ..Setup::default()
+        };
+        for provider in [Provider::Claude, Provider::Codex] {
+            let root = tempfile::tempdir().unwrap();
+            let (ask, mut heard) = talk(&root, provider, chosen());
+            ask.send(question("Hello")).unwrap();
+            let _ = answer(&mut heard).await;
+            let read = |name: &str| std::fs::read_to_string(root.path().join(name)).unwrap();
+            if provider == Provider::Claude {
+                let words = read("words");
+                assert!(words.contains("--model a-model --effort high"), "{words}");
+            } else {
+                let told = read("heard");
+                let line = |of: &str| told.lines().find(|l| l.contains(of)).unwrap().to_string();
+                assert!(line("thread/start").contains(r#""model":"a-model""#));
+                assert!(line("turn/start").contains(r#""effort":"high""#), "{told}");
+            }
+        }
     }
 
     #[tokio::test]

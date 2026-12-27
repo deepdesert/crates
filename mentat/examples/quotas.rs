@@ -1,6 +1,6 @@
-//! Says of each AI program on this Mac whether somebody is signed in, and how
-//! much of the plan is used. It prints no name and no address, and asking costs
-//! nothing.
+//! Says of each AI program on this Mac whether somebody is signed in, which
+//! models the plan has, and how much of it is used. It prints no name and no
+//! address, and asking costs nothing.
 //!
 //! ```sh
 //! cargo run -p mentat --example quotas
@@ -50,6 +50,16 @@ async fn look(tool: Tool) {
         .as_deref()
         .unwrap_or("a plan it did not name");
     println!("{name} {version}: signed in, on {plan}");
+    for model in tool
+        .models()
+        .await
+        .into_iter()
+        .flatten()
+        .filter(|m| !m.earlier)
+    {
+        let usual = if model.usual { ", the usual one" } else { "" };
+        println!("  {}{usual}: {}", model.name, model.efforts.join(", "));
+    }
     for limit in look.usage.iter().flat_map(|usage| &usage.limits) {
         let again = limit.resets_at.map_or(String::new(), |at| {
             format!(", starts again in {}", until(at, OffsetDateTime::now_utc()))

@@ -43,6 +43,7 @@ cargo run -p mentat --example ask -- claude "What is a mentat?"
 *   **Accounts**: several for each program, kept apart in a folder of their own.
     The login that a program has outside your app stays as it is.
 *   **Signing in**: the program does it. You get the link to show.
+*   **Models**: the ones the plan has, and how hard each can be told to think.
 *   **Chat**: a conversation in which the answer comes piece by piece, with what
     was looked up. The program has the web and the tools you give it. It runs no
     commands and opens no files.

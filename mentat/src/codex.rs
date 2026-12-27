@@ -5,7 +5,7 @@
 
 use super::chat::{Said, Setup, Step, Tools};
 use super::usage::{Limit, Usage, name_for};
-use super::{Login, Look, Tool, USAGE_PATIENCE, capital};
+use super::{Login, Look, Model, PATIENCE, Tool, USAGE_PATIENCE, capital};
 use serde_json::{Value, json};
 use std::process::Stdio;
 use time::OffsetDateTime;
@@ -175,6 +175,7 @@ pub(super) struct Chat {
     stopped: bool,
     /// The app's own tools, when it gave any.
     tools: Option<Tools>,
+    effort: Option<String>,
     /// The form of the answer, and what has come of it.
     form: Option<Value>,
     filled: String,
@@ -205,6 +206,7 @@ impl Chat {
                     spoke: false,
                     stopped: false,
                     tools: setup.tools.clone(),
+                    effort: setup.effort.clone(),
                     form: setup.form.clone(),
                     filled: String::new(),
                 })
@@ -223,6 +225,9 @@ impl Chat {
         let mut about = json!({"threadId": self.thread, "input": input});
         if let Some(form) = &self.form {
             about["outputSchema"] = form.clone();
+        }
+        if let Some(effort) = &self.effort {
+            about["effort"] = Value::String(effort.clone());
         }
         let words = json!({"id": self.talk.asked, "method": "turn/start", "params": about});
         self.talk.say(&words).await
@@ -351,6 +356,55 @@ impl Chat {
             _ => Vec::new(),
         }
     }
+}
+
+/// The models of the login. The program gives them a page at a time.
+pub(super) async fn models(tool: &Tool) -> Option<Vec<Model>> {
+    /// More pages than any list of models has.
+    const PAGES: usize = 10;
+    let asked = async {
+        let mut talk = Talk::start(tool).await?;
+        let (mut models, mut next) = (Vec::new(), Value::Null);
+        for _ in 0..PAGES {
+            let about = if next.is_null() {
+                json!({})
+            } else {
+                json!({"cursor": next})
+            };
+            let said = talk.ask("model/list", about).await?.ok()?;
+            models.extend(models_in(&said["data"]));
+            next = said["nextCursor"].clone();
+            if next.is_null() {
+                break;
+            }
+        }
+        Some(models)
+    };
+    let models = tokio::time::timeout(PATIENCE, asked).await.ok()??;
+    (!models.is_empty()).then_some(models)
+}
+
+fn models_in(said: &Value) -> Vec<Model> {
+    let list = said.as_array().map_or(&[][..], Vec::as_slice);
+    list.iter()
+        .filter(|m| m["hidden"] != true)
+        .filter_map(|m| {
+            let id = text(&m["model"]).or_else(|| text(&m["id"]))?;
+            let efforts = m["supportedReasoningEfforts"].as_array();
+            Some(Model {
+                name: text(&m["displayName"]).unwrap_or_else(|| id.clone()),
+                about: text(&m["description"]).unwrap_or_default(),
+                efforts: efforts
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|effort| text(&effort["reasoningEffort"]))
+                    .collect(),
+                usual: m["isDefault"] == true,
+                earlier: false,
+                id,
+            })
+        })
+        .collect()
 }
 
 pub(super) async fn look(tool: &Tool) -> Option<Look> {
@@ -508,6 +562,32 @@ mod tests {
         // A login that pays by use has none.
         let none = json!({"rateLimits": {"primary": null, "secondary": null}});
         assert_eq!(limits_in(&none), Usage::default());
+    }
+
+    /// A made-up `app-server` that gives its models on two pages.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_models_come_page_by_page_without_the_hidden_ones() {
+        use super::super::tests::made_up;
+        use crate::{App, Provider};
+        let root = tempfile::tempdir().unwrap();
+        let app = App::new("made-up", "Made Up", "1.0.0", root.path().join("app"));
+        let script = r#"while read -r line; do
+  id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+  case "$line" in
+    *'"initialize"'*) echo "{\"id\":$id,\"result\":{}}" ;;
+    *cursor*) echo "{\"id\":$id,\"result\":{\"data\":[{\"model\":\"b\"}],\"nextCursor\":null}}" ;;
+    *'model/list'*) echo "{\"id\":$id,\"result\":{\"data\":[{\"model\":\"a\",\"displayName\":\"A\",\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"}]},{\"model\":\"x\",\"hidden\":true}],\"nextCursor\":\"2\"}}" ;;
+  esac
+done"#;
+        let file = made_up(root.path(), Provider::Codex, script);
+        let codex = Tool::new(Provider::Codex, file, &app, None);
+        let models = codex.models().await.unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!((models[0].name.as_str(), models[0].usual), ("A", true));
+        assert_eq!(models[0].efforts, ["low"]);
+        // One without a name goes by what the program calls it.
+        assert_eq!((models[1].name.as_str(), models[1].usual), ("b", false));
     }
 
     /// A made-up `app-server`: it reads questions and answers from a list.
