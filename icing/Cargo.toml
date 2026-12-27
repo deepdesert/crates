@@ -1,0 +1,24 @@
+[package]
+name = "icing"
+description = "A Mac look on top of iced: the colours, the type and the controls of a native window."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["iced", "gui", "macos", "theme", "widgets"]
+categories = ["gui"]
+
+[features]
+# The menu bar, which the system draws.
+menu = ["dep:muda"]
+
+[dependencies]
+iced = { version = "0.14", features = ["svg"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", default-features = false, optional = true }
+
+[dev-dependencies]
+iced_test = "0.14"

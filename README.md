@@ -1,0 +1,17 @@
+# crates
+
+Rust crates that the apps of Second Shift Labs share.
+
+| Crate | What it is |
+| ----- | ---------- |
+| [icing](icing) | A Mac look on top of iced: the colours, the type and the controls of a native window |
+
+They are not on crates.io. An app takes one by its tag:
+
+```toml
+icing = { git = "https://github.com/secondshift-labs/crates", tag = "icing-v0.1.0" }
+```
+
+## License
+
+[MIT](LICENSE), copyright © 2026 Haris Khan.
