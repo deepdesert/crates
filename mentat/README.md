@@ -9,9 +9,11 @@ asks it, and has to look after it. This crate does that for the programs.
 
 ## Use it
 
+<!-- x-release-please-start-version -->
 ```toml
 mentat = { git = "https://github.com/deepdesert/crates", tag = "mentat-v0.1.0" }
 ```
+<!-- x-release-please-end -->
 
 ```rust
 use mentat::{App, Provider, Tool};

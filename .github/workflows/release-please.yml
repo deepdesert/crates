@@ -1,0 +1,21 @@
+# Keeps a pull request open with the next version of each crate and its
+# changelog. Merging it makes the releases and the tags that apps take the crates
+# by, such as icing-v0.1.1.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4

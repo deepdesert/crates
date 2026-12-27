@@ -9,10 +9,12 @@ type and the controls of a native window, in the dark and in the light.
 
 ## Use it
 
+<!-- x-release-please-start-version -->
 ```toml
 iced = "0.14"
 icing = { git = "https://github.com/deepdesert/crates", tag = "icing-v0.1.0" }
 ```
+<!-- x-release-please-end -->
 
 ```rust
 use icing::{Colors, Press, push_button};
