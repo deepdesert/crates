@@ -5,6 +5,7 @@ Rust crates that the [deepdesert](https://github.com/deepdesert) apps share.
 | Crate | What it is |
 | ----- | ---------- |
 | [icing](icing) | A Mac look on top of iced: the colours, the type and the controls of a native window |
+| [mentat](mentat) | Claude Code, Codex and Antigravity for an app: their accounts, quotas and answers |
 
 They are not on crates.io. An app takes one by its tag:
 
