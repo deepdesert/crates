@@ -1,5 +1,8 @@
 # crates
 
+[![Tests](https://github.com/deepdesert/crates/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/deepdesert/crates/actions/workflows/tests.yml?query=branch%3Amain)
+[![Coverage](https://codecov.io/gh/deepdesert/crates/branch/main/graph/badge.svg)](https://codecov.io/gh/deepdesert/crates)
+
 Rust crates that the [deepdesert](https://github.com/deepdesert) apps share.
 
 | Crate | What it is |
