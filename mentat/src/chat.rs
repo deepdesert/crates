@@ -38,6 +38,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 /// How long the program may say nothing while it owes an answer.
 const PATIENCE: Duration = Duration::from_secs(240);
+/// How long it may take to get going, and to take a question.
+const START: Duration = Duration::from_secs(60);
 /// How much of an earlier conversation is handed over, in characters.
 const EARLIER: usize = 24_000;
 
@@ -182,9 +184,16 @@ enum Talk {
 
 struct Running {
     tool: Tool,
+    /// What was said before grows in it with each answer, for a program that
+    /// has to be started again.
     setup: Setup,
     asks: UnboundedReceiver<Ask>,
+    /// The questions that came while an answer was under way.
+    waiting: VecDeque<String>,
     talk: Option<Talk>,
+    /// The question under way, and the words of its answer so far.
+    question: String,
+    answer: String,
     /// What has still to be handed on.
     ready: VecDeque<Said>,
     /// Whether an answer is owed.
@@ -215,44 +224,78 @@ fn with_earlier(person: &str, earlier: &[Line], question: &str) -> String {
     )
 }
 
+/// Starts a program for a conversation, or says why there is none.
+async fn start(tool: &Tool, setup: &Setup) -> Result<Talk, String> {
+    let name = tool.provider().program_title();
+    let gone = format!("{name} could not be started.");
+    match tool.provider() {
+        Provider::Claude => claude::Talk::start(tool, setup)
+            .map(|talk| Talk::Claude(Box::new(talk)))
+            .ok_or(gone),
+        Provider::Codex => codex::Chat::start(tool, setup)
+            .await
+            .ok_or(gone)?
+            .map(|chat| Talk::Codex(Box::new(chat))),
+        Provider::Antigravity => Err(format!("{name} cannot answer here yet.")),
+    }
+}
+
 impl Running {
-    async fn start(&mut self) -> Result<Talk, String> {
-        let name = self.tool.provider().program_title();
-        let gone = format!("{name} could not be started.");
-        match self.tool.provider() {
-            Provider::Claude => claude::Talk::start(&self.tool, &self.setup)
-                .map(|talk| Talk::Claude(Box::new(talk)))
-                .ok_or(gone),
-            Provider::Codex => codex::Chat::start(&self.tool, &self.setup)
-                .await
-                .ok_or(gone)?
-                .map(|chat| Talk::Codex(Box::new(chat))),
-            Provider::Antigravity => Err(format!("{name} cannot answer here yet.")),
+    /// Starts the program. It can be stopped while that takes its time. Without
+    /// a program, gives what is said in place of an answer.
+    async fn begin(&mut self) -> Result<Talk, Said> {
+        let starting = tokio::time::timeout(START, start(&self.tool, &self.setup));
+        tokio::pin!(starting);
+        loop {
+            tokio::select! {
+                started = &mut starting => return match started {
+                    Ok(started) => started.map_err(Said::Failed),
+                    Err(_) => {
+                        let name = self.tool.provider().program_title();
+                        let why = format!("{name} took too long to start. Ask again.");
+                        Err(Said::Failed(why))
+                    }
+                },
+                ask = self.asks.recv() => match ask {
+                    Some(Ask::Question(question)) => self.waiting.push_back(question),
+                    Some(Ask::Stop) | None => return Err(Said::Stopped),
+                },
+            }
         }
     }
 
     async fn ask(&mut self, question: String) {
-        let mut question = question;
-        if self.talk.is_none() {
-            match self.start().await {
-                Ok(talk) => self.talk = Some(talk),
-                Err(why) => {
-                    self.ready.push_back(Said::Failed(why));
-                    return;
+        self.question = question;
+        self.answer.clear();
+        // A program that ended after its last answer takes no question any
+        // more. Another one is started then, and is told what was said.
+        for _ in 0..2 {
+            let mut words = self.question.clone();
+            if self.talk.is_none() {
+                match self.begin().await {
+                    Ok(talk) => self.talk = Some(talk),
+                    Err(said) => {
+                        self.ready.push_back(said);
+                        return;
+                    }
                 }
+                words = with_earlier(&self.setup.person, &self.setup.earlier, &words);
             }
-            question = with_earlier(&self.setup.person, &self.setup.earlier, &question);
-            self.setup.earlier.clear();
+            let asking = async {
+                match &mut self.talk {
+                    Some(Talk::Claude(talk)) => talk.ask(&words).await,
+                    Some(Talk::Codex(chat)) => chat.ask(&words).await,
+                    None => None,
+                }
+            };
+            if let Ok(Some(())) = tokio::time::timeout(START, asking).await {
+                self.owes = true;
+                return;
+            }
+            self.talk = None;
         }
-        let asked = match &mut self.talk {
-            Some(Talk::Claude(talk)) => talk.ask(&question).await,
-            Some(Talk::Codex(chat)) => chat.ask(&question).await,
-            None => None,
-        };
-        self.owes = asked.is_some();
-        if asked.is_none() {
-            self.lost();
-        }
+        self.owes = true;
+        self.lost();
     }
 
     async fn stop(&mut self) {
@@ -277,14 +320,37 @@ impl Running {
         }
     }
 
+    /// Keeps what was said, for a program that has to be started again. A
+    /// question that got no word of an answer is left out.
+    fn keep(&mut self, said: &Said) {
+        if let Said::Words(words) | Said::Form(words) = said {
+            self.answer.push_str(words);
+        }
+        if !said.ends() {
+            return;
+        }
+        self.owes = false;
+        let question = std::mem::take(&mut self.question);
+        let answer = std::mem::take(&mut self.answer);
+        if !answer.trim().is_empty() {
+            for (by_person, text) in [(true, question), (false, answer)] {
+                self.setup.earlier.push(Line { by_person, text });
+            }
+        }
+    }
+
     /// What comes out next. `None` when nobody asks any more.
     async fn next(&mut self) -> Option<Said> {
         loop {
             if let Some(said) = self.ready.pop_front() {
-                if said.ends() {
-                    self.owes = false;
-                }
+                self.keep(&said);
                 return Some(said);
+            }
+            if !self.owes
+                && let Some(question) = self.waiting.pop_front()
+            {
+                self.ask(question).await;
+                continue;
             }
             let owes = self.owes;
             // Reading can be broken off at any time without losing a line. What
@@ -299,7 +365,7 @@ impl Running {
             let heard = tokio::select! {
                 ask = self.asks.recv() => {
                     match ask? {
-                        Ask::Question(question) => self.ask(question).await,
+                        Ask::Question(question) => self.waiting.push_back(question),
                         Ask::Stop => self.stop().await,
                     }
                     continue;
@@ -329,7 +395,9 @@ enum Heard {
 }
 
 /// Opens a conversation. The program starts with the first question. It ends
-/// when the stream is dropped, or when nobody can ask any more.
+/// when the stream is dropped, or when nobody can ask any more. A program that
+/// ends by itself is started again with the next question, and is told what was
+/// said. A question that comes while an answer is under way waits for its end.
 pub fn open(
     tool: Tool,
     setup: Setup,
@@ -339,7 +407,10 @@ pub fn open(
         tool,
         setup,
         asks,
+        waiting: VecDeque::new(),
         talk: None,
+        question: String::new(),
+        answer: String::new(),
         ready: VecDeque::new(),
         owes: false,
     };
@@ -359,17 +430,23 @@ mod tests {
     use std::path::Path;
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-    /// A made-up `claude` that answers each question by what is in it.
+    /// A made-up `claude` that answers each question by what is in it, whatever
+    /// was said before.
     const CLAUDE: &str = r##"echo "$@" > "$(dirname "$0")/words"
 say() { printf '%s\n' "$1"; }
 words() { say "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"$1\"}}}"; }
 while read -r line; do
   printf '%s\n' "$line" >> "$(dirname "$0")/heard"
-  case "$line" in
+  case "${line##*now writes:}" in
     *interrupt*) say '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
     *long*) words 'It began' ;;
     *limit*) say '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your limit"}' ;;
     *leave*) exit 0 ;;
+    *goodbye*|*deaf*)
+      words 'Bye.'
+      say '{"type":"result","subtype":"success","is_error":false,"result":"Bye."}'
+      case "$line" in *deaf*) exec <&-; sleep 3 ;; esac
+      exit 0 ;;
     *)
       say 'a line that is no message'
       say '{"type":"system","subtype":"init"}'
@@ -394,10 +471,15 @@ while read -r line; do
     *turn/start*)
       say "{\"id\":$id,\"result\":{}}"
       say '{"method":"turn/started","params":{"turn":{"id":"u"}}}'
-      case "$line" in
+      case "${line##*now writes:}" in
         *long*) say '{"method":"item/agentMessage/delta","params":{"delta":"It began"}}' ;;
         *limit*) say '{"method":"turn/completed","params":{"turn":{"status":"failed","error":{"message":"You have hit your limit"}}}}' ;;
         *leave*) exit 0 ;;
+        *goodbye*|*deaf*)
+          say '{"method":"item/agentMessage/delta","params":{"delta":"Bye."}}'
+          say '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+          case "$line" in *deaf*) exec <&-; sleep 3 ;; esac
+          exit 0 ;;
         *)
           say '{"id":7,"method":"item/tool/requestUserInput","params":{}}'
           say '{"method":"item/started","params":{"item":{"type":"mcpToolCall","server":"stocks","tool":"history","arguments":{"range":"1y","symbol":"SPY"}}}}'
@@ -548,6 +630,89 @@ done"##;
                 matches!(&said[..], [Said::Failed(why)] if why.contains(says)),
                 "{said:?}"
             );
+        }
+    }
+
+    /// The next answer, which has to come: a conversation must not hang.
+    async fn in_time(heard: &mut Heard, what: &str) -> Vec<Said> {
+        tokio::time::timeout(Duration::from_secs(5), answer(heard))
+            .await
+            .unwrap_or_else(|_| panic!("{what}: nothing comes"))
+    }
+
+    #[tokio::test]
+    async fn a_program_that_ended_by_itself_starts_again_and_knows_what_was_said() {
+        // One ends in place of an answer, one after its answer, and one no
+        // longer reads what it is told.
+        for (way, answered) in [
+            ("Please leave", false),
+            ("Say goodbye", true),
+            ("Go deaf", true),
+        ] {
+            for provider in [Provider::Claude, Provider::Codex] {
+                let what = format!("{provider:?}, {way}");
+                let root = tempfile::tempdir().unwrap();
+                let (ask, mut heard) = talk(&root, provider, setup(Vec::new()));
+                for words in ["The first?", way] {
+                    ask.send(question(words)).unwrap();
+                    let _ = in_time(&mut heard, &what).await;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                std::fs::remove_file(root.path().join("heard")).unwrap();
+                ask.send(question("And the second?")).unwrap();
+                let said = in_time(&mut heard, &what).await;
+                assert_eq!(said.last(), Some(&Said::Done), "{what}");
+                let told = std::fs::read_to_string(root.path().join("heard")).unwrap();
+                assert!(told.contains("Guest: The first?"), "{what}: {told}");
+                assert!(told.contains("You: One."), "{what}: {told}");
+                // A question that got no answer is not handed over.
+                assert_eq!(told.contains(way), answered, "{what}: {told}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_that_does_not_get_going_can_be_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let file = made_up(root.path(), Provider::Codex, "exec sleep 20");
+        let tool = Tool::new(Provider::Codex, file, &app(root.path()), None);
+        let (ask, asks) = unbounded_channel();
+        let mut heard: Heard = Box::pin(open(tool, Setup::default(), asks));
+        ask.send(question("Hello")).unwrap();
+        ask.send(Ask::Stop).unwrap();
+        let said = in_time(&mut heard, "It was told to stop").await;
+        assert_eq!(said, [Said::Stopped]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_program_that_does_not_get_going_is_given_up() {
+        let root = tempfile::tempdir().unwrap();
+        let file = made_up(root.path(), Provider::Codex, "exec sleep 20");
+        let tool = Tool::new(Provider::Codex, file, &app(root.path()), None);
+        let (ask, asks) = unbounded_channel();
+        let mut heard: Heard = Box::pin(open(tool, Setup::default(), asks));
+        ask.send(question("Hello")).unwrap();
+        let said = answer(&mut heard).await;
+        assert!(
+            matches!(&said[..], [Said::Failed(why)] if why.contains("took too long to start")),
+            "{said:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_waits_for_the_answer_under_way() {
+        for provider in [Provider::Claude, Provider::Codex] {
+            let root = tempfile::tempdir().unwrap();
+            let (ask, mut heard) = talk(&root, provider, setup(Vec::new()));
+            for words in ["A long one", "A short one"] {
+                ask.send(question(words)).unwrap();
+            }
+            let began = Said::Words("It began".to_string());
+            assert_eq!(heard.next().await, Some(began), "{provider:?}");
+            ask.send(Ask::Stop).unwrap();
+            assert_eq!(heard.next().await, Some(Said::Stopped), "{provider:?}");
+            let said = in_time(&mut heard, "The one that waited").await;
+            assert_eq!(said.last(), Some(&Said::Done), "{provider:?}");
         }
     }
 

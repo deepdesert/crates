@@ -46,7 +46,8 @@ cargo run -p mentat --example ask -- claude "What is a mentat?"
 *   **Models**: the ones the plan has, and how hard each can be told to think.
 *   **Chat**: a conversation in which the answer comes piece by piece, with what
     was looked up. The program has the web and the tools you give it. It runs no
-    commands and opens no files.
+    commands and opens no files. One that ends by itself is started again with
+    the next question, and is told what was said before.
 *   **Answers in a form**: give a JSON Schema and get JSON.
 
 It reads no password and no token. Everything that has to do with a login is left
