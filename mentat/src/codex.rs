@@ -625,4 +625,169 @@ done"#;
         let gone = Tool::new(Provider::Codex, file, &app, None);
         assert_eq!(look(&gone).await, None);
     }
+
+    /// A conversation with a made-up `app-server`, which keeps what it is told.
+    #[cfg(unix)]
+    async fn chat(root: &std::path::Path, form: bool) -> Result<Chat, String> {
+        use super::super::tests::made_up;
+        use crate::{App, Provider};
+        let app = App::new("made-up", "Made Up", "1.0.0", root.join("app"));
+        let script = r#"while read -r line; do
+  printf '%s\n' "$line" >> "$(dirname "$0")/heard"
+  id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+  case "$line" in
+    *'"initialize"'*) echo "{\"id\":$id,\"result\":{}}" ;;
+    *'"model":"none"'*) echo "{\"id\":$id,\"error\":{\"message\":\"There is no such model\"}}" ;;
+    *'thread/start'*) echo "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"t1\"}}}" ;;
+  esac
+done"#;
+        let tool = Tool::new(
+            Provider::Codex,
+            made_up(root, Provider::Codex, script),
+            &app,
+            None,
+        );
+        let setup = Setup {
+            tools: Some(Tools {
+                name: "stocks".to_string(),
+                ..Tools::default()
+            }),
+            form: form.then(|| json!({"type": "object"})),
+            model: (!form)
+                .then(|| "none".to_string())
+                .filter(|_| root.join("odd").exists()),
+            ..Setup::default()
+        };
+        Chat::start(&tool, &setup).await.unwrap()
+    }
+
+    /// Waits until the program was told all of these.
+    #[cfg(unix)]
+    async fn heard(root: &std::path::Path, parts: &[&str]) {
+        for _ in 0..100 {
+            let heard = std::fs::read_to_string(root.join("heard")).unwrap();
+            if parts.iter().all(|part| heard.contains(part)) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the program was not told {parts:?}");
+    }
+
+    fn notice(method: &str, about: Value) -> Value {
+        json!({"method": method, "params": about})
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_codex_looks_up_on_the_web_is_told_once_it_is_over() {
+        let root = tempfile::tempdir().unwrap();
+        let mut chat = chat(root.path(), false).await.unwrap();
+        let searched = |words: &str| vec![Said::Step(Step::Searched(words.to_string()))];
+        for (action, said) in [
+            (
+                json!({"type": "search", "queries": ["one", "two"]}),
+                searched("one"),
+            ),
+            (
+                json!({"type": "search", "query": "three"}),
+                searched("three"),
+            ),
+            (
+                json!({"type": "open_page", "url": "https://example.com/a"}),
+                vec![Said::Step(Step::Read("https://example.com/a".to_string()))],
+            ),
+            // Looking for a word on a page that is open is no step of its own.
+            (json!({"type": "find_in_page", "pattern": "x"}), Vec::new()),
+            (json!({}), searched("the whole")),
+        ] {
+            let item = json!({"type": "webSearch", "query": "the whole", "action": action});
+            let heard = notice("item/completed", json!({"item": item}));
+            assert_eq!(chat.take(heard).await, said);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_of_codex_in_a_form_is_its_last_message() {
+        let root = tempfile::tempdir().unwrap();
+        let mut chat = chat(root.path(), true).await.unwrap();
+        chat.ask("Look through it").await.unwrap();
+        let began = notice("turn/started", json!({"turn": {"id": "u1"}}));
+        assert!(chat.take(began).await.is_empty());
+        let message = || notice("item/started", json!({"item": {"type": "agentMessage"}}));
+        let piece = |words: &str| notice("item/agentMessage/delta", json!({"delta": words}));
+        // A first message says what it is about to do. The form is in the last.
+        for heard in [
+            message(),
+            piece("I will look."),
+            message(),
+            piece("{\"a\""),
+            piece(":1}"),
+        ] {
+            assert!(chat.take(heard).await.is_empty());
+        }
+        let answer = json!({"type": "mcpToolCall", "server": "stocks", "tool": "quote",
+            "result": {"content": [{"text": "SPY is up"}]}});
+        let told = chat
+            .take(notice("item/completed", json!({"item": answer})))
+            .await;
+        assert_eq!(told, [Said::Told("SPY is up".to_string())]);
+        let done = notice("turn/completed", json!({"turn": {"status": "completed"}}));
+        let form = Said::Form("{\"a\":1}".to_string());
+        assert_eq!(chat.take(done).await, [form, Said::Done]);
+        heard(root.path(), &["outputSchema"]).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_given_to_codex_and_a_refusal_ends_the_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let mut chat = chat(root.path(), false).await.unwrap();
+        // It asks for leave to run something.
+        let asks = json!({"id": 7, "method": "item/commandExecution/requestApproval"});
+        assert!(chat.take(asks).await.is_empty());
+        // Stopped before it began, it is stopped as soon as it does.
+        chat.ask("Anything?").await.unwrap();
+        chat.stop().await.unwrap();
+        let began = notice("turn/started", json!({"turn": {"id": "u1"}}));
+        assert!(chat.take(began).await.is_empty());
+        let ended = notice("turn/completed", json!({"turn": {"status": "interrupted"}}));
+        assert_eq!(chat.take(ended).await, [Said::Stopped]);
+        // A question that is turned down has no answer to wait for.
+        let no = json!({"id": 9, "error": {"message": "Usage limit reached"}});
+        let failed = Said::Failed("Usage limit reached".to_string());
+        assert_eq!(chat.take(no).await, [failed]);
+        let failed = notice("turn/completed", json!({"turn": {"status": "failed"}}));
+        let why = Said::Failed("The answer could not be finished.".to_string());
+        assert_eq!(chat.take(failed).await, [why]);
+        for nothing in [json!({"id": 1, "result": {}}), notice("other", json!({}))] {
+            assert!(chat.take(nothing).await.is_empty());
+        }
+        let told = ["This is not available here.", "turn/interrupt"];
+        heard(root.path(), &told).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_model_that_codex_does_not_have_is_refused_in_its_words() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("odd"), "").unwrap();
+        let why = chat(root.path(), false).await.err();
+        assert_eq!(why.as_deref(), Some("There is no such model"));
+    }
+
+    #[test]
+    fn a_limit_on_a_model_goes_by_its_name_and_its_time() {
+        assert_eq!(plan_name("edu_plus").as_deref(), Some("Edu"));
+        let window = |minutes: i64| json!({"usedPercent": 1, "windowDurationMins": minutes});
+        let said = json!({"primary": window(300), "secondary": window(10_080)});
+        let names: Vec<_> = windows(&said, Some("Small"))
+            .into_iter()
+            .map(|l| l.name)
+            .collect();
+        assert_eq!(names, ["Small, session", "Small, weekly"]);
+        let unknown = json!({"primary": {"usedPercent": 1}});
+        assert_eq!(windows(&unknown, None)[0].name, "Plan");
+    }
 }

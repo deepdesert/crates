@@ -612,4 +612,54 @@ pub(crate) mod tests {
             assert!(!folder("three").exists());
         }
     }
+
+    #[test]
+    fn each_program_says_whose_it_is_and_how_one_gets_it() {
+        for provider in Provider::ALL {
+            let words = provider.login_words();
+            assert!(words.starts_with(provider.program()), "{words}");
+            assert!(provider.page().starts_with("https://"));
+            assert!(provider.program_title().starts_with(provider.title()));
+            assert_eq!(provider.as_str(), provider.title().to_lowercase());
+        }
+        let makers = Provider::ALL.map(Provider::maker);
+        assert_eq!(makers, ["Anthropic", "OpenAI", "Google"]);
+        assert_eq!(Provider::ALL.map(Provider::can_answer), [true, true, false]);
+        let keeps = Provider::ALL.map(Provider::keeps_accounts);
+        assert_eq!(keeps, [true, true, false]);
+        assert!(!Provider::Antigravity.signs_in());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_is_run_for_what_it_does_gives_its_last_line() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(&root);
+        for (script, came_to) in [
+            ("echo one; echo '  two  '; echo", (true, Some("two"))),
+            // What it says beside its answer comes first: there it says why.
+            ("echo one; echo why >&2; exit 3", (false, Some("why"))),
+            ("true", (true, None)),
+        ] {
+            let file = made_up(root.path(), Provider::Claude, script);
+            let tool = Tool::new(Provider::Claude, file.clone(), &app, None);
+            assert_eq!(tool.file(), file);
+            let (done, line) = tool.finish(&[], PATIENCE).await.unwrap();
+            assert_eq!((done, line.as_deref()), came_to, "{script}");
+        }
+        let file = made_up(root.path(), Provider::Claude, "sleep 30");
+        let slow = Tool::new(Provider::Claude, file, &app, None);
+        assert_eq!(slow.finish(&[], Duration::from_millis(200)).await, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn antigravity_lists_no_models_and_is_signed_out_by_nobody() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(&root);
+        let file = made_up(root.path(), Provider::Antigravity, "echo '{}'");
+        let tool = Tool::new(Provider::Antigravity, file, &app, Some("one"));
+        assert_eq!(tool.models().await, None);
+        assert!(!tool.sign_out().await);
+    }
 }

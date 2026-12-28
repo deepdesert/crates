@@ -489,4 +489,25 @@ done"#
             assert!(!claude(&link), "{link}");
         }
     }
+
+    #[test]
+    fn every_trouble_says_something_of_its_own() {
+        let all = [
+            Trouble::NotOffered,
+            Trouble::Missing,
+            Trouble::NoLink,
+            Trouble::Refused,
+            Trouble::TooLong,
+            Trouble::Unfinished,
+        ]
+        .map(Trouble::sentence);
+        for (i, sentence) in all.iter().enumerate() {
+            assert!(sentence.ends_with('.') && !all[..i].contains(sentence));
+        }
+        assert!(!is_the_makers(
+            Provider::Antigravity,
+            "https://antigravity.google/"
+        ));
+        assert!(!is_the_makers(Provider::Claude, "no link"));
+    }
 }

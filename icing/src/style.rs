@@ -353,3 +353,149 @@ pub fn scroll(paint: impl Paint) -> impl Fn(&Theme, scrollable::Status) -> scrol
         style
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use button::Status::{Active, Disabled, Hovered, Pressed};
+
+    const THEME: Theme = Theme::Dark;
+    const DARK: Colors = Colors::DARK;
+    const LIGHT: Colors = Colors::LIGHT;
+
+    fn fill(style: button::Style) -> Option<Color> {
+        match style.background {
+            Some(Background::Color(color)) => Some(color),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_push_button_shows_what_it_is_for_and_whether_it_can_be_pressed() {
+        let look = |press, status| push(press, DARK)(&THEME, status);
+        assert_eq!(fill(look(Press::Default, Active)), Some(DARK.accent));
+        assert_eq!(look(Press::Default, Active).text_color, DARK.on_accent);
+        assert_eq!(fill(look(Press::Danger, Active)), Some(DARK.danger));
+        assert_eq!(fill(look(Press::Danger, Hovered)), Some(DARK.danger_hover));
+        assert_eq!(fill(look(Press::Plain, Active)), Some(DARK.control));
+        for press in [Press::Default, Press::Plain, Press::Danger] {
+            // Each changes under the pointer, and all look alike when they are off.
+            assert_ne!(fill(look(press, Hovered)), fill(look(press, Active)));
+            assert_eq!(fill(look(press, Hovered)), fill(look(press, Pressed)));
+            let off = look(press, Disabled);
+            assert_eq!((fill(off), off.text_color), (Some(DARK.control), DARK.ink3));
+        }
+    }
+
+    #[test]
+    fn a_chosen_row_keeps_its_bar_whatever_the_pointer_does() {
+        for status in [Active, Hovered, Pressed] {
+            let chosen = row_item(true, LIGHT)(&THEME, status);
+            assert_eq!(fill(chosen), Some(LIGHT.select));
+        }
+        assert_eq!(fill(row_item(false, LIGHT)(&THEME, Active)), None);
+        let over = row_item(false, LIGHT)(&THEME, Hovered);
+        assert_eq!(fill(over), Some(LIGHT.hover));
+        assert_eq!(fill(tool(LIGHT)(&THEME, Active)), None);
+        assert_eq!(fill(tool(LIGHT)(&THEME, Pressed)), Some(LIGHT.hover));
+    }
+
+    #[test]
+    fn a_colour_gets_stronger_and_never_more_than_solid() {
+        assert_eq!(stronger(rgba(0xFFFFFF, 0.2)).a, 0.3);
+        assert_eq!(stronger(rgba(0xFFFFFF, 0.9)).a, 1.0);
+    }
+
+    #[test]
+    fn a_switch_tells_on_from_off_and_whether_it_can_be_moved() {
+        use toggler::Status;
+        let look = |knob, status| switch(knob, DARK)(&THEME, status);
+        let on = Status::Active { is_toggled: true };
+        let off = Status::Hovered { is_toggled: false };
+        let fixed = Status::Disabled { is_toggled: true };
+        for knob in [Knob::White, Knob::Grey] {
+            assert_eq!(look(knob, on).background, DARK.accent.into());
+            assert_ne!(look(knob, on).background, look(knob, off).background);
+            assert_ne!(look(knob, fixed).foreground, look(knob, on).foreground);
+        }
+        // The grey one has a line around it as long as it is off.
+        assert_eq!(look(Knob::Grey, off).background_border_color, DARK.edge);
+        let line = look(Knob::Grey, on).background_border_color;
+        assert_eq!(line, Color::TRANSPARENT);
+        assert_eq!(look(Knob::White, off).background_border_width, 0.0);
+    }
+
+    #[test]
+    fn a_capsule_is_black_with_the_chosen_side_in_white() {
+        let side = |on, faint, status| island_side(on, faint)(&THEME, status);
+        assert_eq!(fill(side(true, false, Hovered)), Some(Color::WHITE));
+        assert_eq!(side(true, true, Active).text_color, Color::BLACK);
+        assert_eq!(fill(side(false, false, Active)), Some(Color::TRANSPARENT));
+        assert_ne!(fill(side(false, false, Hovered)), Some(Color::TRANSPARENT));
+        let faint = side(false, true, Active).text_color;
+        assert_ne!(faint, side(false, false, Active).text_color);
+        // On a dark window its edge has to be seen.
+        assert!(island(DARK)(&THEME).border.color.a > 0.0);
+        assert_eq!(island(LIGHT)(&THEME).border.color.a, 0.0);
+    }
+
+    #[test]
+    fn a_choice_stands_out_only_where_the_look_says_so() {
+        let look = |on, look, colors: Colors| segment(on, look, colors)(&THEME, Active);
+        let (raised, flat) = (Segments::RAISED, Segments::FLAT);
+        // A shadow is seen in the light alone.
+        assert!(look(true, raised, LIGHT).shadow.color.a > 0.0);
+        assert_eq!(look(true, raised, DARK).shadow, Shadow::default());
+        assert_eq!(look(true, flat, LIGHT).shadow, Shadow::default());
+        assert_eq!(look(false, raised, DARK).text_color, DARK.ink2);
+        assert_eq!(look(false, flat, DARK).text_color, DARK.ink);
+        assert_eq!(fill(look(false, flat, DARK)), None);
+        let over = segment(false, flat, DARK)(&THEME, Hovered);
+        assert_eq!(fill(over), Some(DARK.hover));
+        let lit = fill(look(true, raised, DARK)).unwrap().a;
+        assert!(lit > fill(look(true, flat, DARK)).unwrap().a);
+    }
+
+    #[test]
+    fn a_box_is_filled_with_the_colour_of_what_it_is() {
+        let of = |style: container::Style| match style.background {
+            Some(Background::Color(color)) => color,
+            _ => Color::TRANSPARENT,
+        };
+        assert_eq!(of(segments(DARK)(&THEME)), DARK.control);
+        assert_eq!(of(sidebar(DARK)(&THEME)), DARK.sidebar);
+        assert_eq!(of(line(DARK)(&THEME)), DARK.separator);
+        assert_eq!(of(group(DARK)(&THEME)), DARK.group);
+        assert_eq!(of(tip(DARK)(&THEME)), DARK.sidebar);
+        assert!(tip(DARK)(&THEME).shadow.color.a > 0.0);
+    }
+
+    #[test]
+    fn the_scroll_bar_is_faint_until_the_pointer_is_on_it() {
+        use scrollable::Status;
+        let bar = |status| {
+            let style = scroll(DARK)(&THEME, status);
+            style.vertical_rail.scroller.background
+        };
+        let still = Status::Active {
+            is_horizontal_scrollbar_disabled: false,
+            is_vertical_scrollbar_disabled: false,
+        };
+        let on_it = |vertical| Status::Hovered {
+            is_horizontal_scrollbar_hovered: false,
+            is_vertical_scrollbar_hovered: vertical,
+            is_horizontal_scrollbar_disabled: false,
+            is_vertical_scrollbar_disabled: false,
+        };
+        let held = Status::Dragged {
+            is_horizontal_scrollbar_dragged: false,
+            is_vertical_scrollbar_dragged: true,
+            is_horizontal_scrollbar_disabled: false,
+            is_vertical_scrollbar_disabled: false,
+        };
+        assert_eq!(bar(still), DARK.control.into());
+        assert_eq!(bar(on_it(false)), DARK.control.into());
+        assert_eq!(bar(on_it(true)), DARK.ink3.into());
+        assert_eq!(bar(held), DARK.ink3.into());
+    }
+}

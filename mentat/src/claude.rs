@@ -670,4 +670,120 @@ cat > /dev/null"#;
             assert_eq!(at(odd), None, "{odd}");
         }
     }
+
+    /// Claude Code as a script that does this.
+    #[cfg(unix)]
+    fn made_up_claude(root: &std::path::Path, script: &str) -> Tool {
+        use super::super::tests::made_up;
+        use crate::{App, Provider};
+        let app = App::new("made-up", "Made Up", "1.0.0", root.join("app"));
+        let file = made_up(root, Provider::Claude, script);
+        Tool::new(Provider::Claude, file, &app, None)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_login_is_asked_for_its_quota_only_when_somebody_is_signed_in() {
+        let root = tempfile::tempdir().unwrap();
+        let script = |signed_in: bool| {
+            format!(
+                r#"case "$*" in
+  "auth status --json") echo '{{"loggedIn":{signed_in},"email":"a@example.com","subscriptionType":"pro"}}' ;;
+  *) echo asked >> "$(dirname "$0")/asked"
+     echo '{{"result":"Current session: 12% used \u00b7 resets 3:59pm (America/New_York)"}}' ;;
+esac"#
+            )
+        };
+        let asked = root.path().join("asked");
+        let out = made_up_claude(root.path(), &script(false))
+            .look()
+            .await
+            .unwrap();
+        assert!(!out.login.signed_in && out.usage.is_none() && !asked.exists());
+        let look = made_up_claude(root.path(), &script(true))
+            .look()
+            .await
+            .unwrap();
+        assert_eq!(look.login.plan.as_deref(), Some("Pro"));
+        let limits = look.usage.unwrap().limits;
+        assert_eq!((limits.len(), limits[0].used), (1, 12.0));
+        assert!(asked.exists());
+    }
+
+    /// A conversation with a program that only listens.
+    #[cfg(unix)]
+    async fn talk(root: &std::path::Path, form: bool) -> Talk {
+        let tool = made_up_claude(root, "cat > /dev/null");
+        let setup = Setup {
+            tools: Some(Tools {
+                name: "stocks".to_string(),
+                ..Tools::default()
+            }),
+            form: form.then(|| json!({"type": "object"})),
+            model: Some("big".to_string()),
+            effort: Some("high".to_string()),
+            ..Setup::default()
+        };
+        tool.prepare().unwrap();
+        Talk::start(&tool, &setup).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_in_a_form_comes_with_what_the_apps_tools_said() {
+        let root = tempfile::tempdir().unwrap();
+        let mut talk = talk(root.path(), true).await;
+        let used = |name: &str, id: &str| {
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": id, "name": name, "input": {}}]}})
+        };
+        let said = |id: &str, content: Value| {
+            json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "content": content}]}})
+        };
+        let mut take = |line: Value| talk.take(&line.to_string());
+        assert_eq!(take(used("mcp__stocks__quote", "1")).len(), 1);
+        assert!(take(used("Bash", "2")).is_empty());
+        // The app's own answers are handed on, as one text or as several.
+        let told = |text: &str| Said::Told(text.to_string());
+        assert_eq!(take(said("1", json!("SPY is up"))), [told("SPY is up")]);
+        let parts = json!([{"text": "one"}, {"image": 1}, {"text": "two"}]);
+        assert_eq!(take(said("1", parts)), [told("one"), told("two")]);
+        assert!(take(said("1", json!(5))).is_empty());
+        // Those of another tool are not.
+        assert!(take(said("2", json!("a file"))).is_empty());
+        let form = json!({"insights": []});
+        let done = json!({"type": "result", "result": "", "structured_output": form});
+        assert_eq!(take(done), [Said::Form(form.to_string()), Said::Done]);
+        for nothing in [json!({"type": "other"}), json!(null)] {
+            assert!(take(nothing).is_empty());
+        }
+        assert!(talk.take("not json").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_ends_as_the_program_says() {
+        let root = tempfile::tempdir().unwrap();
+        let mut talk = talk(root.path(), false).await;
+        let result = |words: &str, wrong: bool| {
+            json!({"type": "result", "result": words, "is_error": wrong}).to_string()
+        };
+        // One that did not come in pieces is given whole.
+        let whole = [Said::Words("It rose.".to_string()), Said::Done];
+        assert_eq!(talk.take(&result(" It rose. ", false)), whole);
+        assert_eq!(talk.take(&result("", false)), [Said::Done]);
+        let failed = |why: &str| [Said::Failed(why.to_string())];
+        assert_eq!(
+            talk.take(&result("Limit reached", true)),
+            failed("Limit reached")
+        );
+        let unknown = failed("The answer could not be finished.");
+        assert_eq!(talk.take(&result("", true)), unknown);
+        // Without a form nobody asked for what a tool said.
+        let user = json!({"type": "user", "message": {"content": []}}).to_string();
+        assert!(talk.take(&user).is_empty());
+        talk.stop().await.unwrap();
+        assert_eq!(talk.take(&result("Half of it", false)), [Said::Stopped]);
+    }
 }
