@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/deepdesert/crates/compare/mentat-v0.2.0...mentat-v0.2.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* keep a conversation going when its program ends or hangs ([6ec032d](https://github.com/deepdesert/crates/commit/6ec032da6c2beb2f169fe56a3fad7e943c885c77))
+
 ## [0.2.0](https://github.com/deepdesert/crates/compare/mentat-v0.1.0...mentat-v0.2.0) (2026-12-27)
 
 

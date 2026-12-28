@@ -11,7 +11,7 @@ asks it, and has to look after it. This crate does that for the programs.
 
 <!-- x-release-please-start-version -->
 ```toml
-mentat = { git = "https://github.com/deepdesert/crates", tag = "mentat-v0.2.0" }
+mentat = { git = "https://github.com/deepdesert/crates", tag = "mentat-v0.2.1" }
 ```
 <!-- x-release-please-end -->
 
